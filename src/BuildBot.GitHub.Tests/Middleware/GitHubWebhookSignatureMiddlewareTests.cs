@@ -8,8 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using BuildBot.GitHub.Helpers;
 using BuildBot.GitHub.Middleware;
-using FunFair.Common.Web.Interfaces;
-using FunFair.Common.Web.Services;
 using FunFair.Test.Common;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -31,14 +29,14 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
     private const long GITHUB_PAYLOAD_LIMIT = 25L * 1024 * 1024;
 
     private readonly ILogger<GitHubWebhookSignatureMiddleware> _logger;
-    private readonly IRemoteIpAddressRetriever _remoteIpAddressRetriever;
+    private readonly IRemoteIpAddressReader _remoteIpAddressReader;
 
     private readonly List<byte[]> _bodiesSeenByNext = [];
 
     public GitHubWebhookSignatureMiddlewareTests()
     {
-        this._remoteIpAddressRetriever = GetSubstitute<IRemoteIpAddressRetriever>();
-        this._remoteIpAddressRetriever.Get(Arg.Any<HttpContext>()).Returns(IPAddress.Parse(REMOTE_IP_ADDRESS));
+        this._remoteIpAddressReader = GetSubstitute<IRemoteIpAddressReader>();
+        this._remoteIpAddressReader.Get(Arg.Any<HttpContext>()).Returns(IPAddress.Parse(REMOTE_IP_ADDRESS));
         this._logger = this.GetTypedLogger<GitHubWebhookSignatureMiddleware>();
         this._logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
     }
@@ -260,7 +258,7 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
             signature: GitHubWebhookTestVectors.MismatchedSignature
         );
 
-        await this.InvokeAsync(httpContext: httpContext, remoteIpAddressRetriever: new RemoteIpAddressRetriever());
+        await this.InvokeAsync(httpContext: httpContext, remoteIpAddressReader: new RemoteIpAddressReader());
 
         this.AssertUnauthorisedWithoutCallingNext(httpContext);
         this.AssertRejectionLogged(
@@ -333,15 +331,15 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
 
     private Task InvokeAsync(HttpContext httpContext)
     {
-        return this.InvokeAsync(httpContext: httpContext, remoteIpAddressRetriever: this._remoteIpAddressRetriever);
+        return this.InvokeAsync(httpContext: httpContext, remoteIpAddressReader: this._remoteIpAddressReader);
     }
 
-    private Task InvokeAsync(HttpContext httpContext, IRemoteIpAddressRetriever remoteIpAddressRetriever)
+    private Task InvokeAsync(HttpContext httpContext, IRemoteIpAddressReader remoteIpAddressReader)
     {
         GitHubConfiguration configuration = new(GitHubWebhookTestVectors.Secret);
         GitHubWebhookSignatureMiddleware middleware = new(
             verifier: new WebhookSignatureVerifier(configuration),
-            remoteIpAddressRetriever: remoteIpAddressRetriever,
+            remoteIpAddressReader: remoteIpAddressReader,
             logger: this._logger
         );
 
@@ -388,10 +386,8 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
     {
         this._logger.Received(1).IsEnabled(LogLevel.Warning);
 
-        ICall logCall = Assert.Single(
-            this._logger.ReceivedCalls(),
-            predicate: static call =>
-                StringComparer.Ordinal.Equals(x: call.GetMethodInfo().Name, y: nameof(ILogger.Log))
+        ICall logCall = Assert.Single(this._logger.ReceivedCalls(), predicate: static call =>
+            StringComparer.Ordinal.Equals(x: call.GetMethodInfo().Name, y: nameof(ILogger.Log))
         );
         IReadOnlyList<KeyValuePair<string, object?>> state = Assert.IsAssignableFrom<
             IReadOnlyList<KeyValuePair<string, object?>>
@@ -405,10 +401,8 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
         Assert.Equal(expected: expected.RemoteIpAddress, actual: values["RemoteIpAddress"]);
         Assert.Equal(expected: expected.ForwardedFor, actual: values["ForwardedFor"]);
         Assert.Equal(expected: expected.ClientIp, actual: values["ClientIp"]);
-        Assert.DoesNotContain(
-            collection: values.Values,
-            filter: static value =>
-                value is string text && text.Contains(value: "sha256=", comparisonType: StringComparison.Ordinal)
+        Assert.DoesNotContain(collection: values.Values, filter: static value =>
+            value is string text && text.Contains(value: "sha256=", comparisonType: StringComparison.Ordinal)
         );
     }
 

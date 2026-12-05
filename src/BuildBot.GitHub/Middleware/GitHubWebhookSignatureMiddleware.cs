@@ -3,7 +3,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BuildBot.GitHub.Middleware.LoggingExtensions;
-using FunFair.Common.Web.Interfaces;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Logging;
@@ -28,17 +27,17 @@ public sealed class GitHubWebhookSignatureMiddleware : IMiddleware
     private const long BUFFER_LIMIT = 25L * 1024 * 1024;
 
     private readonly ILogger<GitHubWebhookSignatureMiddleware> _logger;
-    private readonly IRemoteIpAddressRetriever _remoteIpAddressRetriever;
+    private readonly IRemoteIpAddressReader _remoteIpAddressReader;
     private readonly IWebhookSignatureVerifier _verifier;
 
     public GitHubWebhookSignatureMiddleware(
         IWebhookSignatureVerifier verifier,
-        IRemoteIpAddressRetriever remoteIpAddressRetriever,
+        IRemoteIpAddressReader remoteIpAddressReader,
         ILogger<GitHubWebhookSignatureMiddleware> logger
     )
     {
         this._verifier = verifier;
-        this._remoteIpAddressRetriever = remoteIpAddressRetriever;
+        this._remoteIpAddressReader = remoteIpAddressReader;
         this._logger = logger;
     }
 
@@ -99,15 +98,8 @@ public sealed class GitHubWebhookSignatureMiddleware : IMiddleware
 
     private string GetRemoteIpAddress(HttpContext context)
     {
-        try
-        {
-            return this._remoteIpAddressRetriever.Get(context).ToString();
-        }
-        catch (ArgumentException)
-        {
-            // The retriever throws when the transport has no remote address (Unix socket, TestServer), and a rejection must still be logged.
-            return string.Empty;
-        }
+        // Empty when the transport has no remote address (Unix socket, TestServer), and a rejection must still be logged.
+        return this._remoteIpAddressReader.Get(context)?.ToString() ?? string.Empty;
     }
 
     private async ValueTask<WebhookSignatureVerificationResult> VerifyBodyAsync(
