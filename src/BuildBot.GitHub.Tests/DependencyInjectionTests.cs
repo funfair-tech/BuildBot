@@ -1,6 +1,5 @@
-﻿using BuildBot.GitHub.Middleware;
+using BuildBot.GitHub.Middleware;
 using BuildBot.GitHub.Publishers;
-using FunFair.Common.Web.Interfaces;
 using FunFair.Test.Common;
 using FunFair.Test.Infrastructure;
 using Mediator;
@@ -32,9 +31,9 @@ public sealed class DependencyInjectionTests : DependencyInjectionTestsBase
     }
 
     [Fact]
-    public void RemoteIpAddressRetrieverMustBeRegistered()
+    public void RemoteIpAddressReaderMustBeRegistered()
     {
-        this.RequireService<IRemoteIpAddressRetriever>();
+        this.RequireService<IRemoteIpAddressReader>();
     }
 
     [Fact]
