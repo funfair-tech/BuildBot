@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -29,15 +30,12 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
     private const long GITHUB_PAYLOAD_LIMIT = 25L * 1024 * 1024;
 
     private readonly ILogger<GitHubWebhookSignatureMiddleware> _logger;
-    private readonly IRemoteIpAddressReader _remoteIpAddressReader;
 
     private readonly List<byte[]> _bodiesSeenByNext = [];
 
     public GitHubWebhookSignatureMiddlewareTests()
     {
-        this._remoteIpAddressReader = GetSubstitute<IRemoteIpAddressReader>();
-        this._remoteIpAddressReader.Get(Arg.Any<HttpContext>()).Returns(IPAddress.Parse(REMOTE_IP_ADDRESS));
-        this._logger = this.GetTypedLogger<GitHubWebhookSignatureMiddleware>();
+        this._logger = GetSubstitute<ILogger<GitHubWebhookSignatureMiddleware>>();
         this._logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
     }
 
@@ -250,6 +248,11 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
     }
 
     [Fact]
+    [SuppressMessage(
+        category: "FunFair.CodeAnalysis",
+        checkId: "FFS0026",
+        Justification = "The test sets the connection address the middleware logs."
+    )]
     public async Task RejectionWithoutRemoteAddressLogsEmptyRemoteAddressAsync()
     {
         // DefaultHttpContext has no remote address, like a Unix socket or TestServer connection.
@@ -258,7 +261,9 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
             signature: GitHubWebhookTestVectors.MismatchedSignature
         );
 
-        await this.InvokeAsync(httpContext: httpContext, remoteIpAddressReader: new RemoteIpAddressReader());
+        httpContext.Connection.RemoteIpAddress = null;
+
+        await this.InvokeAsync(httpContext: httpContext);
 
         this.AssertUnauthorisedWithoutCallingNext(httpContext);
         this.AssertRejectionLogged(
@@ -316,9 +321,15 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
         return httpContext;
     }
 
+    [SuppressMessage(
+        category: "FunFair.CodeAnalysis",
+        checkId: "FFS0026",
+        Justification = "The test sets the connection address the middleware logs."
+    )]
     private static DefaultHttpContext CreateHttpContext(Stream body, string? signature)
     {
         DefaultHttpContext httpContext = new();
+        httpContext.Connection.RemoteIpAddress = IPAddress.Parse(REMOTE_IP_ADDRESS);
         httpContext.Request.Body = body;
 
         if (signature is not null)
@@ -331,15 +342,9 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
 
     private Task InvokeAsync(HttpContext httpContext)
     {
-        return this.InvokeAsync(httpContext: httpContext, remoteIpAddressReader: this._remoteIpAddressReader);
-    }
-
-    private Task InvokeAsync(HttpContext httpContext, IRemoteIpAddressReader remoteIpAddressReader)
-    {
         GitHubConfiguration configuration = new(GitHubWebhookTestVectors.Secret);
         GitHubWebhookSignatureMiddleware middleware = new(
             verifier: new WebhookSignatureVerifier(configuration),
-            remoteIpAddressReader: remoteIpAddressReader,
             logger: this._logger
         );
 

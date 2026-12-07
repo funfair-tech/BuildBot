@@ -31,12 +31,6 @@ public sealed class DependencyInjectionTests : DependencyInjectionTestsBase
     }
 
     [Fact]
-    public void RemoteIpAddressReaderMustBeRegistered()
-    {
-        this.RequireService<IRemoteIpAddressReader>();
-    }
-
-    [Fact]
     public void GitHubWebhookSignatureMiddlewareMustBeRegistered()
     {
         this.RequireService<GitHubWebhookSignatureMiddleware>();

@@ -19,7 +19,6 @@ public static class GitHubSetup
     {
         return services
             .AddSingleton(gitHubConfig)
-            .AddSingleton<IRemoteIpAddressReader, RemoteIpAddressReader>()
             .AddSingleton<IWebhookSignatureVerifier, WebhookSignatureVerifier>()
             .AddSingleton<GitHubWebhookSignatureMiddleware>()
             .AddSingleton<GithubPingNotificationHandler>()

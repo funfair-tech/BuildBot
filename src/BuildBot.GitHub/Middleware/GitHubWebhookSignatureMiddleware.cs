@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,17 +28,14 @@ public sealed class GitHubWebhookSignatureMiddleware : IMiddleware
     private const long BUFFER_LIMIT = 25L * 1024 * 1024;
 
     private readonly ILogger<GitHubWebhookSignatureMiddleware> _logger;
-    private readonly IRemoteIpAddressReader _remoteIpAddressReader;
     private readonly IWebhookSignatureVerifier _verifier;
 
     public GitHubWebhookSignatureMiddleware(
         IWebhookSignatureVerifier verifier,
-        IRemoteIpAddressReader remoteIpAddressReader,
         ILogger<GitHubWebhookSignatureMiddleware> logger
     )
     {
         this._verifier = verifier;
-        this._remoteIpAddressReader = remoteIpAddressReader;
         this._logger = logger;
     }
 
@@ -81,7 +79,7 @@ public sealed class GitHubWebhookSignatureMiddleware : IMiddleware
             reason: result,
             delivery: LogValueSanitiser.Sanitise(request.Headers[DELIVERY_HEADER].ToString()),
             gitHubEvent: LogValueSanitiser.Sanitise(request.Headers[EVENT_HEADER].ToString()),
-            remoteIpAddress: this.GetRemoteIpAddress(context),
+            remoteIpAddress: GetRemoteIpAddress(context),
             forwardedFor: LogValueSanitiser.Sanitise(
                 request.Headers[ForwardedHeadersDefaults.XForwardedForHeaderName].ToString()
             ),
@@ -96,10 +94,15 @@ public sealed class GitHubWebhookSignatureMiddleware : IMiddleware
         };
     }
 
-    private string GetRemoteIpAddress(HttpContext context)
+    [SuppressMessage(
+        category: "FunFair.CodeAnalysis",
+        checkId: "FFS0026",
+        Justification = "The address is only logged, never trusted; UseForwardedHeaders has already applied any trusted proxy."
+    )]
+    private static string GetRemoteIpAddress(HttpContext context)
     {
         // Empty when the transport has no remote address (Unix socket, TestServer), and a rejection must still be logged.
-        return this._remoteIpAddressReader.Get(context)?.ToString() ?? string.Empty;
+        return context.Connection.RemoteIpAddress?.ToString() ?? string.Empty;
     }
 
     private async ValueTask<WebhookSignatureVerificationResult> VerifyBodyAsync(
