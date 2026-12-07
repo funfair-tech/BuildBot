@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -8,8 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using BuildBot.GitHub.Helpers;
 using BuildBot.GitHub.Middleware;
-using FunFair.Common.Web.Interfaces;
-using FunFair.Common.Web.Services;
 using FunFair.Test.Common;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -31,15 +30,12 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
     private const long GITHUB_PAYLOAD_LIMIT = 25L * 1024 * 1024;
 
     private readonly ILogger<GitHubWebhookSignatureMiddleware> _logger;
-    private readonly IRemoteIpAddressRetriever _remoteIpAddressRetriever;
 
     private readonly List<byte[]> _bodiesSeenByNext = [];
 
     public GitHubWebhookSignatureMiddlewareTests()
     {
-        this._remoteIpAddressRetriever = GetSubstitute<IRemoteIpAddressRetriever>();
-        this._remoteIpAddressRetriever.Get(Arg.Any<HttpContext>()).Returns(IPAddress.Parse(REMOTE_IP_ADDRESS));
-        this._logger = this.GetTypedLogger<GitHubWebhookSignatureMiddleware>();
+        this._logger = GetSubstitute<ILogger<GitHubWebhookSignatureMiddleware>>();
         this._logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
     }
 
@@ -252,6 +248,11 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
     }
 
     [Fact]
+    [SuppressMessage(
+        category: "FunFair.CodeAnalysis",
+        checkId: "FFS0026",
+        Justification = "The test sets the connection address the middleware logs."
+    )]
     public async Task RejectionWithoutRemoteAddressLogsEmptyRemoteAddressAsync()
     {
         // DefaultHttpContext has no remote address, like a Unix socket or TestServer connection.
@@ -260,7 +261,9 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
             signature: GitHubWebhookTestVectors.MismatchedSignature
         );
 
-        await this.InvokeAsync(httpContext: httpContext, remoteIpAddressRetriever: new RemoteIpAddressRetriever());
+        httpContext.Connection.RemoteIpAddress = null;
+
+        await this.InvokeAsync(httpContext: httpContext);
 
         this.AssertUnauthorisedWithoutCallingNext(httpContext);
         this.AssertRejectionLogged(
@@ -318,9 +321,15 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
         return httpContext;
     }
 
+    [SuppressMessage(
+        category: "FunFair.CodeAnalysis",
+        checkId: "FFS0026",
+        Justification = "The test sets the connection address the middleware logs."
+    )]
     private static DefaultHttpContext CreateHttpContext(Stream body, string? signature)
     {
         DefaultHttpContext httpContext = new();
+        httpContext.Connection.RemoteIpAddress = IPAddress.Parse(REMOTE_IP_ADDRESS);
         httpContext.Request.Body = body;
 
         if (signature is not null)
@@ -333,15 +342,9 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
 
     private Task InvokeAsync(HttpContext httpContext)
     {
-        return this.InvokeAsync(httpContext: httpContext, remoteIpAddressRetriever: this._remoteIpAddressRetriever);
-    }
-
-    private Task InvokeAsync(HttpContext httpContext, IRemoteIpAddressRetriever remoteIpAddressRetriever)
-    {
         GitHubConfiguration configuration = new(GitHubWebhookTestVectors.Secret);
         GitHubWebhookSignatureMiddleware middleware = new(
             verifier: new WebhookSignatureVerifier(configuration),
-            remoteIpAddressRetriever: remoteIpAddressRetriever,
             logger: this._logger
         );
 
@@ -388,10 +391,8 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
     {
         this._logger.Received(1).IsEnabled(LogLevel.Warning);
 
-        ICall logCall = Assert.Single(
-            this._logger.ReceivedCalls(),
-            predicate: static call =>
-                StringComparer.Ordinal.Equals(x: call.GetMethodInfo().Name, y: nameof(ILogger.Log))
+        ICall logCall = Assert.Single(this._logger.ReceivedCalls(), predicate: static call =>
+            StringComparer.Ordinal.Equals(x: call.GetMethodInfo().Name, y: nameof(ILogger.Log))
         );
         IReadOnlyList<KeyValuePair<string, object?>> state = Assert.IsAssignableFrom<
             IReadOnlyList<KeyValuePair<string, object?>>
@@ -405,10 +406,8 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
         Assert.Equal(expected: expected.RemoteIpAddress, actual: values["RemoteIpAddress"]);
         Assert.Equal(expected: expected.ForwardedFor, actual: values["ForwardedFor"]);
         Assert.Equal(expected: expected.ClientIp, actual: values["ClientIp"]);
-        Assert.DoesNotContain(
-            collection: values.Values,
-            filter: static value =>
-                value is string text && text.Contains(value: "sha256=", comparisonType: StringComparison.Ordinal)
+        Assert.DoesNotContain(collection: values.Values, filter: static value =>
+            value is string text && text.Contains(value: "sha256=", comparisonType: StringComparison.Ordinal)
         );
     }
 

@@ -23,6 +23,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - BuildBot.Discord.Tests: Added unit tests to increase code coverage to 100%
 - BotService null-guard branch coverage test
 ### Fixed
+- BuildBot.GitHub drops FunFair.Common.Web; webhook logs read the connection IP (#456)
 - SnsMessage: Token property was never populated from the constructor argument
 - Added missing IncludeAssets on NuGet package references required by FunFair.BuildCheck
 - Added null guards for the message channel parameters in BotService constructor
