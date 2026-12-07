@@ -11,9 +11,18 @@ internal static partial class Endpoints
 {
     public static WebApplication ConfigureEndpoints(this WebApplication app)
     {
+        return app.UseForwardedFor()
+            .MapStatusEndpoints()
+            .MapCloudFormationEndpoints()
+            .MapGitHubEndpoints()
+            .MapWatchtowerEndpoints();
+    }
+
+    private static WebApplication UseForwardedFor(this WebApplication app)
+    {
         // Only proxies in ForwardedHeadersOptions' known list (loopback by default) can replace the connection address.
         app.UseForwardedHeaders(new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor });
 
-        return app.MapStatusEndpoints().MapCloudFormationEndpoints().MapGitHubEndpoints().MapWatchtowerEndpoints();
+        return app;
     }
 }
