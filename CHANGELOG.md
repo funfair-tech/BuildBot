@@ -85,7 +85,6 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Dependencies - Updated Microsoft.NET.Test.Sdk to 18.11.0
 - Dependencies - Updated Meziantou.Analyzer to 3.0.317
 - Dependencies - Updated Microsoft.VisualStudio.Threading.Analyzers to 18.12.1
-- SDK - Updated DotNet SDK to 11.0.100
 - BuildBot.Discord.Tests: Added branch coverage tests for null-title paths in PublishCommonAsync
 - CLOUDFORMATION__AWS__REGION is set from the stack's AWS region, not the AWS_REGION secret (#419)
 - CloudFormation template restructured into the shared format with a Settings mapping (#427)
@@ -98,6 +97,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Moved startup configuration and endpoint wiring into testable feature libraries - #429
 - README follows the readme documentation rule (section order, reference links) - #432
 - CloudFormation settings are grouped by area under one Deployment mapping; values unchanged (#435)
+- SDK - Updated DotNet SDK to 11.0.101
 ### Deprecated
 ### Removed
 - TaskExecutionRole CloudFormation parameter (#419)
