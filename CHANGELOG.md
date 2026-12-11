@@ -98,6 +98,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - README follows the readme documentation rule (section order, reference links) - #432
 - CloudFormation settings are grouped by area under one Deployment mapping; values unchanged (#435)
 - SDK - Updated DotNet SDK to 11.0.101
+- Docker - Pinned runtime-deps base image to 11.0-resolute-chiseled by digest
 ### Deprecated
 ### Removed
 - TaskExecutionRole CloudFormation parameter (#419)
