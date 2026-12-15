@@ -99,6 +99,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - CloudFormation settings are grouped by area under one Deployment mapping; values unchanged (#435)
 - SDK - Updated DotNet SDK to 11.0.101
 - Docker - Moved runtime image to distroless Debian (cc-debian13) pinned by digest
+- CloudFormation - Use new private subnets and disable container public IP
 ### Deprecated
 ### Removed
 - TaskExecutionRole CloudFormation parameter (#419)
