@@ -34,9 +34,9 @@
           "sg-0272027302777cb4d"
         ],
         "SubnetIds": [
-          "subnet-fabb50b3",
-          "subnet-d5ea03b2",
-          "subnet-c68aa09e"
+          "subnet-0157f042841c1d1b2",
+          "subnet-0c24478c52e19cefd",
+          "subnet-0c64af247446a8c05"
         ],
         "VpcId": "vpc-ad3bd9ca",
         "VpcLinkEgressCidr": "172.31.0.0/16"
@@ -323,7 +323,7 @@
         "LaunchType": "FARGATE",
         "NetworkConfiguration": {
           "AwsvpcConfiguration": {
-            "AssignPublicIp": "ENABLED",
+            "AssignPublicIp": "DISABLED",
             "SecurityGroups": {
               "Fn::FindInMap": [
                 "Deployment",
