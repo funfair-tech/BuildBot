@@ -36,6 +36,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - ECS log group is created before the tasks and removed after, fixing start-up failures (#421)
 - Status notifications pick one branch consistently for title and Branch field - #434
 - Added a build-time --self-test switch so a binary that cannot start fails the build
+- Logging:LogLevel category overrides are now applied to the Serilog logger (#455)
 ### Changed
 - Dependencies - Updated NSubstitute.Analyzers.CSharp to 1.0.17
 - Switched to use minimal APIs
