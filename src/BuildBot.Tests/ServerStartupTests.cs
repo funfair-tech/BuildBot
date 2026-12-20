@@ -116,6 +116,63 @@ public sealed class ServerStartupTests : TestBase
         );
     }
 
+    [Theory]
+    [InlineData("Default", "Trace", LogEventLevel.Verbose)]
+    [InlineData("Default", "Debug", LogEventLevel.Debug)]
+    [InlineData("Default", "Information", LogEventLevel.Information)]
+    [InlineData("Default", "Warning", LogEventLevel.Warning)]
+    [InlineData("Default", "Error", LogEventLevel.Error)]
+    [InlineData("Default", "Critical", LogEventLevel.Fatal)]
+    [InlineData("Default", "None", LogEventLevel.Fatal)]
+    [InlineData("DEFAULT", " warning ", LogEventLevel.Warning)]
+    [InlineData("Default", "Verbose", LogEventLevel.Information)]
+    public static void DefaultLogLevelSetsTheMinimumLevel(string key, string value, LogEventLevel expectedMinimum)
+    {
+        IConfigurationRoot config = BuildLogLevelConfig(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Logging:LogLevel:" + key] = value }
+        );
+
+        using (Logger logger = new LoggerConfiguration().ApplyLogLevels(config).CreateLogger())
+        {
+            Assert.True(logger.IsEnabled(expectedMinimum), userMessage: "The expected minimum level should be enabled");
+
+            if (expectedMinimum > LogEventLevel.Verbose)
+            {
+                Assert.False(
+                    logger.IsEnabled(expectedMinimum - 1),
+                    userMessage: "The level below the expected minimum should be disabled"
+                );
+            }
+        }
+    }
+
+    [Fact]
+    public static void CategoryLogLevelOverridesOnlyThatSource()
+    {
+        IConfigurationRoot config = BuildLogLevelConfig(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Logging:LogLevel:Default"] = "Debug",
+                ["Logging:LogLevel:Noisy.Library"] = "Error",
+            }
+        );
+
+        using (Logger logger = new LoggerConfiguration().ApplyLogLevels(config).CreateLogger())
+        {
+            ILogger noisy = logger.ForContext(propertyName: "SourceContext", value: "Noisy.Library.Component");
+            ILogger app = logger.ForContext(propertyName: "SourceContext", value: "BuildBot.Something");
+
+            Assert.False(noisy.IsEnabled(LogEventLevel.Warning), userMessage: "Overridden source should drop warnings");
+            Assert.True(noisy.IsEnabled(LogEventLevel.Error), userMessage: "Overridden source should keep errors");
+            Assert.True(app.IsEnabled(LogEventLevel.Debug), userMessage: "Other sources should use the default level");
+        }
+    }
+
+    private static IConfigurationRoot BuildLogLevelConfig(IReadOnlyDictionary<string, string?> settings)
+    {
+        return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+    }
+
     private sealed class CapturingSink : ILogEventSink
     {
         private readonly List<LogEvent> _events;
