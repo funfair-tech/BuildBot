@@ -104,6 +104,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Replaced deprecated Microsoft.Extensions.Http.Polly with Polly 8.9.1 and a shared PolicyHandler
 - Dependencies - Updated FunFair.CodeAnalysis to 7.2.33.2891
 - Dependencies - Updated xunit.v3.aot.mtp-v2 to 4.0.4 and xunit.analyzers to 2.4.0
+- Replaced PolicyHandler and Polly v7 API with Microsoft.Extensions.Http.Resilience
 ### Deprecated
 ### Removed
 - TaskExecutionRole CloudFormation parameter (#419)
