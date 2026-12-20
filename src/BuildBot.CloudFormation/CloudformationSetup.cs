@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 using Amazon;
@@ -10,6 +11,7 @@ using Amazon.Runtime;
 using BuildBot.CloudFormation.Configuration;
 using BuildBot.CloudFormation.Publishers;
 using BuildBot.CloudFormation.Services;
+using BuildBot.Discord;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Polly;
@@ -23,6 +25,12 @@ public static class CloudformationSetup
     private const string REGION_KEY = "CloudFormation:Aws:Region";
     private const string ACCESS_KEY_ID_KEY = "CloudFormation:Aws:AccessKeyId";
     private const string SECRET_KEY_KEY = "CloudFormation:Aws:SecretKey";
+
+    // Stateless, so one instance is shared by every handler the HttpClientFactory creates.
+    private static readonly IAsyncPolicy<HttpResponseMessage> TransientRetryPolicy = Policy<HttpResponseMessage>
+        .Handle<HttpRequestException>()
+        .OrResult(IsTransientHttpError)
+        .WaitAndRetryAsync(retryCount: MAX_RETRIES, sleepDurationProvider: HandleRetry, onRetryAsync: OnRetryAsync);
 
     public static IServiceCollection AddCloudFormation(this IServiceCollection services, IConfiguration configuration)
     {
@@ -63,14 +71,14 @@ public static class CloudformationSetup
     {
         return services
             .AddHttpClient(nameof(CloudFormationSubscriptionConfirmationNotificationHandler))
-            .AddTransientHttpErrorPolicy(policyBuilder =>
-                policyBuilder.WaitAndRetryAsync(
-                    retryCount: MAX_RETRIES,
-                    sleepDurationProvider: HandleRetry,
-                    onRetryAsync: OnRetryAsync
-                )
-            )
+            .AddHttpMessageHandler(static () => new PolicyHandler(TransientRetryPolicy))
             .Services;
+    }
+
+    // Network failures, 5xx and 408: the same set Microsoft.Extensions.Http.Polly's HandleTransientHttpError covered.
+    public static bool IsTransientHttpError(HttpResponseMessage response)
+    {
+        return (int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout;
     }
 
     public static Task OnRetryAsync(

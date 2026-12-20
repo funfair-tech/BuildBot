@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
@@ -27,6 +27,22 @@ public sealed class CloudformationSetupTests : TestBase
         await result;
 
         Assert.True(result.IsCompletedSuccessfully, userMessage: "Expected task to complete successfully");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError, true)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    [InlineData(HttpStatusCode.HttpVersionNotSupported, true)]
+    [InlineData(HttpStatusCode.RequestTimeout, true)]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.NotFound, false)]
+    [InlineData(HttpStatusCode.TooManyRequests, false)]
+    [InlineData((HttpStatusCode)499, false)]
+    public static void IsTransientHttpError_ReturnsExpectedDecision(HttpStatusCode statusCode, bool expected)
+    {
+        using HttpResponseMessage response = new(statusCode);
+
+        Assert.Equal(expected: expected, actual: CloudformationSetup.IsTransientHttpError(response));
     }
 
     [Fact]

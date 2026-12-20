@@ -180,15 +180,14 @@ public static class DiscordSetup
             .AddHttpClient(DiscordWebhookClient.HttpClientName)
             .RemoveAllLoggers()
             .ConfigureHttpClient(static client => client.Timeout = WebhookTimeout)
-            .AddPolicyHandler(
-                (serviceProvider, _) =>
-                    CreateWebhookPolicy(
-                        timeProvider: serviceProvider.GetRequiredService<TimeProvider>(),
-                        attemptTimeout: AttemptAllowance,
-                        backoff: ExponentialBackoff,
-                        logger: serviceProvider.GetRequiredService<ILogger<DiscordWebhookClient>>()
-                    )
-            )
+            .AddHttpMessageHandler(static serviceProvider => new PolicyHandler(
+                CreateWebhookPolicy(
+                    timeProvider: serviceProvider.GetRequiredService<TimeProvider>(),
+                    attemptTimeout: AttemptAllowance,
+                    backoff: ExponentialBackoff,
+                    logger: serviceProvider.GetRequiredService<ILogger<DiscordWebhookClient>>()
+                )
+            ))
             .Services;
     }
 }

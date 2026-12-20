@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BuildBot.Helpers;
@@ -6,8 +8,12 @@ using BuildBot.Json;
 using FunFair.Test.Common;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 using Xunit;
 
 namespace BuildBot.Tests;
@@ -74,6 +80,111 @@ public sealed class ServerStartupTests : TestBase
                     actual: options.SerializerOptions.TypeInfoResolverChain[0]
                 );
             }
+        }
+    }
+
+    [Fact]
+    public void ShippedAppSettingsSuppressAspNetCoreInformationOnly()
+    {
+        string settings = Path.Combine(path1: AppContext.BaseDirectory, path2: "appsettings.json");
+        IConfigurationRoot config = new ConfigurationBuilder().AddJsonFile(path: settings, optional: false).Build();
+
+        List<LogEvent> events = [];
+
+        using (
+            Logger logger = new LoggerConfiguration()
+                .ApplyLogLevels(config)
+                .WriteTo.Sink(new CapturingSink(events))
+                .CreateLogger()
+        )
+        {
+            logger
+                .ForContext(propertyName: "SourceContext", value: "Microsoft.AspNetCore.Routing.EndpointMiddleware")
+                .Information("Request starting");
+            logger
+                .ForContext(propertyName: "SourceContext", value: "Microsoft.AspNetCore.Routing.EndpointMiddleware")
+                .Warning("Aspnet warning");
+            logger
+                .ForContext(propertyName: "SourceContext", value: "BuildBot.Something")
+                .Information("App information");
+        }
+
+        Assert.Equal(
+            expected: ["Aspnet warning", "App information"],
+            actual: events.ConvertAll(static e => e.MessageTemplate.Text),
+            comparer: StringComparer.Ordinal
+        );
+    }
+
+    [Theory]
+    [InlineData("Default", "Trace", LogEventLevel.Verbose)]
+    [InlineData("Default", "Debug", LogEventLevel.Debug)]
+    [InlineData("Default", "Information", LogEventLevel.Information)]
+    [InlineData("Default", "Warning", LogEventLevel.Warning)]
+    [InlineData("Default", "Error", LogEventLevel.Error)]
+    [InlineData("Default", "Critical", LogEventLevel.Fatal)]
+    [InlineData("Default", "None", LogEventLevel.Fatal)]
+    [InlineData("DEFAULT", " warning ", LogEventLevel.Warning)]
+    [InlineData("Default", "Verbose", LogEventLevel.Information)]
+    public static void DefaultLogLevelSetsTheMinimumLevel(string key, string value, LogEventLevel expectedMinimum)
+    {
+        IConfigurationRoot config = BuildLogLevelConfig(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Logging:LogLevel:" + key] = value }
+        );
+
+        using (Logger logger = new LoggerConfiguration().ApplyLogLevels(config).CreateLogger())
+        {
+            Assert.True(logger.IsEnabled(expectedMinimum), userMessage: "The expected minimum level should be enabled");
+
+            if (expectedMinimum > LogEventLevel.Verbose)
+            {
+                Assert.False(
+                    logger.IsEnabled(expectedMinimum - 1),
+                    userMessage: "The level below the expected minimum should be disabled"
+                );
+            }
+        }
+    }
+
+    [Fact]
+    public static void CategoryLogLevelOverridesOnlyThatSource()
+    {
+        IConfigurationRoot config = BuildLogLevelConfig(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Logging:LogLevel:Default"] = "Debug",
+                ["Logging:LogLevel:Noisy.Library"] = "Error",
+            }
+        );
+
+        using (Logger logger = new LoggerConfiguration().ApplyLogLevels(config).CreateLogger())
+        {
+            ILogger noisy = logger.ForContext(propertyName: "SourceContext", value: "Noisy.Library.Component");
+            ILogger app = logger.ForContext(propertyName: "SourceContext", value: "BuildBot.Something");
+
+            Assert.False(noisy.IsEnabled(LogEventLevel.Warning), userMessage: "Overridden source should drop warnings");
+            Assert.True(noisy.IsEnabled(LogEventLevel.Error), userMessage: "Overridden source should keep errors");
+            Assert.True(app.IsEnabled(LogEventLevel.Debug), userMessage: "Other sources should use the default level");
+        }
+    }
+
+    private static IConfigurationRoot BuildLogLevelConfig(IReadOnlyDictionary<string, string?> settings)
+    {
+        return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+    }
+
+    private sealed class CapturingSink : ILogEventSink
+    {
+        private readonly List<LogEvent> _events;
+
+        public CapturingSink(List<LogEvent> events)
+        {
+            this._events = events;
+        }
+
+        public void Emit(LogEvent logEvent)
+        {
+            this._events.Add(logEvent);
         }
     }
 }

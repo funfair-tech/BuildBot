@@ -21,6 +21,7 @@ using Microsoft.Extensions.Logging;
 using Serilog;
 using Serilog.Configuration;
 using Serilog.Core;
+using Serilog.Events;
 
 namespace BuildBot.Helpers;
 
@@ -80,7 +81,7 @@ public static class ServerStartup
         builder
             .WebHost.UseKestrel(options: static options => SetKestrelOptions(options: options, httpPort: httpPort))
             .UseSetting(key: WebHostDefaults.SuppressStatusMessagesKey, value: "True")
-            .ConfigureLogging((_, logger) => ConfigureLogging(logger));
+            .ConfigureLogging((_, logger) => ConfigureLogging(logger: logger, config: config));
 
         builder
             .Services.ConfigureHttpJsonOptions(options =>
@@ -101,14 +102,15 @@ public static class ServerStartup
         checkId: "CA2000:DisposeObjectsBeforeLosingScope",
         Justification = "Lives for program lifetime"
     )]
-    private static void ConfigureLogging(ILoggingBuilder logger)
+    private static void ConfigureLogging(ILoggingBuilder logger, IConfiguration config)
     {
-        logger.ClearProviders().AddSerilog(CreateLogger(), dispose: true);
+        logger.ClearProviders().AddSerilog(CreateLogger(config), dispose: true);
     }
 
-    private static Logger CreateLogger()
+    private static Logger CreateLogger(IConfiguration config)
     {
         return new LoggerConfiguration()
+            .ApplyLogLevels(config)
             .Enrich.FromLogContext()
             .Enrich.WithMachineName()
             .Enrich.WithProcessId()
@@ -117,6 +119,60 @@ public static class ServerStartup
             .Enrich.WithProperty(name: "ProcessName", value: VersionInformation.Product)
             .WriteToDebuggerAwareOutput()
             .CreateLogger();
+    }
+
+    public static LoggerConfiguration ApplyLogLevels(this LoggerConfiguration configuration, IConfiguration config)
+    {
+        // Mapped by hand (rather than via Serilog.Settings.Configuration) so it stays Native AOT / trim safe.
+        configuration.MinimumLevel.Is(LogEventLevel.Information);
+
+        foreach (IConfigurationSection level in config.GetSection("Logging:LogLevel").GetChildren())
+        {
+            if (!TryParseLevel(value: level.Value, out LogEventLevel eventLevel))
+            {
+                continue;
+            }
+
+            if (StringComparer.OrdinalIgnoreCase.Equals(x: level.Key, y: "Default"))
+            {
+                configuration.MinimumLevel.Is(eventLevel);
+            }
+            else
+            {
+                configuration.MinimumLevel.Override(source: level.Key, minimumLevel: eventLevel);
+            }
+        }
+
+        return configuration;
+    }
+
+    private static bool TryParseLevel(string? value, out LogEventLevel level)
+    {
+        switch (value?.Trim().ToUpperInvariant())
+        {
+            case "TRACE":
+                level = LogEventLevel.Verbose;
+                return true;
+            case "DEBUG":
+                level = LogEventLevel.Debug;
+                return true;
+            case "INFORMATION":
+                level = LogEventLevel.Information;
+                return true;
+            case "WARNING":
+                level = LogEventLevel.Warning;
+                return true;
+            case "ERROR":
+                level = LogEventLevel.Error;
+                return true;
+            case "CRITICAL":
+            case "NONE":
+                level = LogEventLevel.Fatal;
+                return true;
+            default:
+                level = LogEventLevel.Information;
+                return false;
+        }
     }
 
     private static LoggerConfiguration WriteToDebuggerAwareOutput(this LoggerConfiguration configuration)
