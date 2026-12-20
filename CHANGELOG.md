@@ -101,6 +101,9 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - SDK - Updated DotNet SDK to 11.0.101
 - Docker - Moved runtime image to distroless Debian (cc-debian13) pinned by digest
 - CloudFormation - Use new private subnets and disable container public IP
+- Replaced deprecated Microsoft.Extensions.Http.Polly with Polly 8.9.1 and a shared PolicyHandler
+- Dependencies - Updated FunFair.CodeAnalysis to 7.2.33.2891
+- Dependencies - Updated xunit.v3.aot.mtp-v2 to 4.0.4 and xunit.analyzers to 2.4.0
 ### Deprecated
 ### Removed
 - TaskExecutionRole CloudFormation parameter (#419)
