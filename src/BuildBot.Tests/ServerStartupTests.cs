@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BuildBot.Helpers;
@@ -6,8 +8,12 @@ using BuildBot.Json;
 using FunFair.Test.Common;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 using Xunit;
 
 namespace BuildBot.Tests;
@@ -74,6 +80,54 @@ public sealed class ServerStartupTests : TestBase
                     actual: options.SerializerOptions.TypeInfoResolverChain[0]
                 );
             }
+        }
+    }
+
+    [Fact]
+    public void ShippedAppSettingsSuppressAspNetCoreInformationOnly()
+    {
+        string settings = Path.Combine(path1: AppContext.BaseDirectory, path2: "appsettings.json");
+        IConfigurationRoot config = new ConfigurationBuilder().AddJsonFile(path: settings, optional: false).Build();
+
+        List<LogEvent> events = [];
+
+        using (
+            Logger logger = new LoggerConfiguration()
+                .ApplyLogLevels(config)
+                .WriteTo.Sink(new CapturingSink(events))
+                .CreateLogger()
+        )
+        {
+            logger
+                .ForContext(propertyName: "SourceContext", value: "Microsoft.AspNetCore.Routing.EndpointMiddleware")
+                .Information("Request starting");
+            logger
+                .ForContext(propertyName: "SourceContext", value: "Microsoft.AspNetCore.Routing.EndpointMiddleware")
+                .Warning("Aspnet warning");
+            logger
+                .ForContext(propertyName: "SourceContext", value: "BuildBot.Something")
+                .Information("App information");
+        }
+
+        Assert.Equal(
+            expected: ["Aspnet warning", "App information"],
+            actual: events.ConvertAll(static e => e.MessageTemplate.Text),
+            comparer: StringComparer.Ordinal
+        );
+    }
+
+    private sealed class CapturingSink : ILogEventSink
+    {
+        private readonly List<LogEvent> _events;
+
+        public CapturingSink(List<LogEvent> events)
+        {
+            this._events = events;
+        }
+
+        public void Emit(LogEvent logEvent)
+        {
+            this._events.Add(logEvent);
         }
     }
 }
