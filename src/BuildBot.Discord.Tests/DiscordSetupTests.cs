@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -29,6 +30,10 @@ public sealed class DiscordSetupTests : TestBase
     );
     private static readonly Uri WebhookUrl = Config.WebhookUrl;
     private static readonly DateTimeOffset Now = MockDateTimeSources.Past.GetUtcNow();
+
+    // Polly rejects attempt timeouts outside 10ms to 1 day, so these are its bounds rather than 1ms and infinite.
+    private static readonly TimeSpan ShortestAttemptTimeout = TimeSpan.FromMilliseconds(10);
+    private static readonly TimeSpan UnreachedAttemptTimeout = TimeSpan.FromDays(1);
 
     [Theory]
     [InlineData(1, 2)]
@@ -167,9 +172,8 @@ public sealed class DiscordSetupTests : TestBase
             );
         }
 
-        Assert.DoesNotContain(
-            collection: httpLogger.Entries.Skip(controlEntryCount),
-            filter: static entry => ContainsSecret(entry)
+        Assert.DoesNotContain(collection: httpLogger.Entries.Skip(controlEntryCount), filter: static entry =>
+            ContainsSecret(entry)
         );
     }
 
@@ -203,13 +207,11 @@ public sealed class DiscordSetupTests : TestBase
             logger: logger,
             expectedMessage: "DISCORD: Webhook attempt 1 failed with HTTP TooManyRequests; retrying in 00:00:00"
         );
-        Assert.All(
-            collection: handler.Requests,
-            action: static r =>
-                Assert.Equal(
-                    expected: """{"embeds":[{"title":"Title","author":{"name":"FunFair BuildBot","url":"https://funfair.io","icon_url":"https://s2.coinmarketcap.com/static/img/coins/32x32/1757.png"},"fields":[]}]}""",
-                    actual: r.Body
-                )
+        Assert.All(collection: handler.Requests, action: static r =>
+            Assert.Equal(
+                expected: """{"embeds":[{"title":"Title","author":{"name":"FunFair BuildBot","url":"https://funfair.io","icon_url":"https://s2.coinmarketcap.com/static/img/coins/32x32/1757.png"},"fields":[]}]}""",
+                actual: r.Body
+            )
         );
     }
 
@@ -240,14 +242,77 @@ public sealed class DiscordSetupTests : TestBase
         );
     }
 
+    [Fact]
+    public async Task WebhookClient_RetriesFailedRequestWithoutLoggingItsMessageInAnyCategory()
+    {
+        using TestHttpMessageHandler handler = new(
+            static () => throw new HttpRequestException("Failed to reach " + WebhookUrl),
+            static () => new HttpResponseMessage(HttpStatusCode.NoContent)
+        );
+
+        CapturingLogger<DiscordSetupTests> logger = new();
+
+        WebhookSendResult result = await this.SendViaWebhookClientAsync(handler: handler, logger: logger);
+
+        Assert.Equal(
+            expected: new(Success: true, StatusCode: HttpStatusCode.NoContent, ResponseBody: string.Empty),
+            actual: result
+        );
+        Assert.Equal(expected: 2, actual: handler.Requests.Count);
+        AssertRetryWarningLoggedWithoutSecret(
+            logger: logger,
+            expectedMessage: "DISCORD: Webhook attempt 1 failed with HttpRequestException; retrying in 00:00:02"
+        );
+    }
+
+    [Fact]
+    public async Task WebhookHttpClient_WhenRetried_DisposesPreviousResponseOnly()
+    {
+        using TrackingContent firstContent = new();
+        using TrackingContent secondContent = new();
+        using TestHttpMessageHandler handler = new(
+            () =>
+                new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Content = firstContent,
+                    Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero) },
+                },
+            () => new HttpResponseMessage(HttpStatusCode.OK) { Content = secondContent }
+        );
+
+        ServiceCollection services = new();
+        services
+            .AddLogging()
+            .AddDiscord(Config)
+            .AddHttpClient(DiscordWebhookClient.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => handler);
+
+        await using ServiceProvider serviceProvider = services.BuildServiceProvider();
+        using HttpClient client = serviceProvider
+            .GetRequiredService<IHttpClientFactory>()
+            .CreateClient(DiscordWebhookClient.HttpClientName);
+
+        using HttpResponseMessage response = await client.GetAsync(
+            requestUri: WebhookUrl,
+            cancellationToken: this.CancellationToken()
+        );
+
+        Assert.Equal(expected: HttpStatusCode.OK, actual: response.StatusCode);
+        Assert.Equal(expected: 2, actual: handler.Requests.Count);
+        Assert.True(condition: firstContent.IsDisposed, userMessage: "The retried response should be disposed");
+        Assert.False(condition: secondContent.IsDisposed, userMessage: "The returned response must not be disposed");
+    }
+
     private static void AssertRetryWarningLoggedWithoutSecret(
         CapturingLogger<DiscordSetupTests> logger,
         string expectedMessage
     )
     {
-        CapturedLogEntry warning = Assert.Single(
-            collection: logger.Entries,
-            predicate: static entry => entry.Level == LogLevel.Warning
+        // The resilience handler's own telemetry also logs warnings, so only the bot's retry warnings are counted;
+        // the secret check still covers every entry.
+        CapturedLogEntry warning = Assert.Single(collection: logger.Entries, predicate: static entry =>
+            entry.Level == LogLevel.Warning
+            && entry.Message.StartsWith(value: "DISCORD:", comparisonType: StringComparison.Ordinal)
         );
         Assert.Equal(expected: expectedMessage, actual: warning.Message);
         Assert.DoesNotContain(collection: logger.Entries, filter: static entry => ContainsSecret(entry));
@@ -297,14 +362,14 @@ public sealed class DiscordSetupTests : TestBase
     }
 
     [Fact]
-    public async Task WebhookPolicy_RetriesTimedOutAttempt()
+    public async Task WebhookPipeline_RetriesTimedOutAttempt()
     {
         CapturingLogger<DiscordWebhookClient> logger = new();
-        IAsyncPolicy<HttpResponseMessage> policy = CreateFastTimeoutPolicy(logger);
+        ResiliencePipeline<HttpResponseMessage> pipeline = CreateFastTimeoutPipeline(logger);
         int attempts = 0;
 
-        using HttpResponseMessage response = await policy.ExecuteAsync(
-            action: async cancellationToken =>
+        using HttpResponseMessage response = await pipeline.ExecuteAsync(
+            callback: async cancellationToken =>
             {
                 if (Interlocked.Increment(ref attempts) == 1)
                 {
@@ -325,21 +390,21 @@ public sealed class DiscordSetupTests : TestBase
     }
 
     [Fact]
-    public async Task WebhookPolicy_RetriesFailedRequestWithoutLoggingItsMessage()
+    public async Task WebhookPipeline_RetriesFailedRequestWithoutLoggingItsMessage()
     {
         CapturingLogger<DiscordWebhookClient> logger = new();
-        IAsyncPolicy<HttpResponseMessage> policy = CreateFastTimeoutPolicy(logger);
+        ResiliencePipeline<HttpResponseMessage> pipeline = CreateFastTimeoutPipeline(logger);
         int attempts = 0;
 
-        using HttpResponseMessage response = await policy.ExecuteAsync(
-            action: _ =>
+        using HttpResponseMessage response = await pipeline.ExecuteAsync(
+            callback: _ =>
             {
                 if (Interlocked.Increment(ref attempts) == 1)
                 {
                     throw new HttpRequestException("Failed to reach " + WebhookUrl);
                 }
 
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+                return ValueTask.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
             },
             cancellationToken: this.CancellationToken()
         );
@@ -353,19 +418,19 @@ public sealed class DiscordSetupTests : TestBase
     }
 
     [Fact]
-    public async Task WebhookPolicy_WhenEveryAttemptTimesOut_ThrowsAfterAllRetries()
+    public async Task WebhookPipeline_WhenEveryAttemptTimesOut_ThrowsAfterAllRetries()
     {
         CapturingLogger<DiscordWebhookClient> logger = new();
-        IAsyncPolicy<HttpResponseMessage> policy = CreateFastTimeoutPolicy(logger);
+        ResiliencePipeline<HttpResponseMessage> pipeline = CreateFastTimeoutPipeline(logger);
         int attempts = 0;
 
         await Assert.ThrowsAsync<TimeoutRejectedException>(async () =>
-            await policy.ExecuteAsync(
-                action: cancellationToken =>
+            await pipeline.ExecuteAsync(
+                callback: async cancellationToken =>
                 {
                     Interlocked.Increment(ref attempts);
 
-                    return StallAsync(cancellationToken);
+                    return await StallAsync(cancellationToken);
                 },
                 cancellationToken: this.CancellationToken()
             )
@@ -386,12 +451,65 @@ public sealed class DiscordSetupTests : TestBase
     }
 
     [Fact]
-    public async Task WebhookPolicy_WhenCallerCancels_DoesNotRetry()
+    public async Task WebhookPipeline_CountsAttemptsAndBackoffFromFirstRetry()
     {
         CapturingLogger<DiscordWebhookClient> logger = new();
-        IAsyncPolicy<HttpResponseMessage> policy = DiscordSetup.CreateWebhookPolicy(
-            timeProvider: MockDateTimeSources.Past,
-            attemptTimeout: Timeout.InfiniteTimeSpan,
+        ResiliencePipeline<HttpResponseMessage> pipeline = CreatePipeline(
+            attemptTimeout: UnreachedAttemptTimeout,
+            backoff: static attempt => TimeSpan.FromMilliseconds(attempt),
+            logger: logger
+        );
+
+        await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            await pipeline.ExecuteAsync(
+                callback: static _ =>
+                    ValueTask.FromException<HttpResponseMessage>(new HttpRequestException("network failure")),
+                cancellationToken: this.CancellationToken()
+            )
+        );
+
+        string[] expectedMessages =
+        [
+            "DISCORD: Webhook attempt 1 failed with HttpRequestException; retrying in 00:00:00.0010000",
+            "DISCORD: Webhook attempt 2 failed with HttpRequestException; retrying in 00:00:00.0020000",
+            "DISCORD: Webhook attempt 3 failed with HttpRequestException; retrying in 00:00:00.0030000",
+        ];
+        Assert.Equal(
+            expected: expectedMessages,
+            actual: logger.Entries.Select(static entry => entry.Message),
+            comparer: StringComparer.Ordinal
+        );
+    }
+
+    [Fact]
+    public async Task WebhookPipeline_DoesNotRetryOtherExceptions()
+    {
+        CapturingLogger<DiscordWebhookClient> logger = new();
+        ResiliencePipeline<HttpResponseMessage> pipeline = CreateFastTimeoutPipeline(logger);
+        int attempts = 0;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await pipeline.ExecuteAsync(
+                callback: _ =>
+                {
+                    Interlocked.Increment(ref attempts);
+
+                    return ValueTask.FromException<HttpResponseMessage>(new InvalidOperationException("not transient"));
+                },
+                cancellationToken: this.CancellationToken()
+            )
+        );
+
+        Assert.Equal(expected: 1, actual: attempts);
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
+    public async Task WebhookPipeline_WhenCallerCancels_DoesNotRetry()
+    {
+        CapturingLogger<DiscordWebhookClient> logger = new();
+        ResiliencePipeline<HttpResponseMessage> pipeline = CreatePipeline(
+            attemptTimeout: UnreachedAttemptTimeout,
             backoff: static _ => TimeSpan.Zero,
             logger: logger
         );
@@ -399,14 +517,13 @@ public sealed class DiscordSetupTests : TestBase
         TaskCompletionSource attemptStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int attempts = 0;
 
-        ValueTask<HttpResponseMessage> executing = ExecutePolicyAsync(
-            policy: policy,
-            action: cancellationToken =>
+        ValueTask<HttpResponseMessage> executing = pipeline.ExecuteAsync(
+            callback: async cancellationToken =>
             {
                 Interlocked.Increment(ref attempts);
                 attemptStarted.TrySetResult();
 
-                return StallAsync(cancellationToken);
+                return await StallAsync(cancellationToken);
             },
             cancellationToken: cts.Token
         );
@@ -421,23 +538,31 @@ public sealed class DiscordSetupTests : TestBase
         Assert.Empty(logger.Entries);
     }
 
-    private static async ValueTask<HttpResponseMessage> ExecutePolicyAsync(
-        IAsyncPolicy<HttpResponseMessage> policy,
-        Func<CancellationToken, Task<HttpResponseMessage>> action,
-        CancellationToken cancellationToken
+    private static ResiliencePipeline<HttpResponseMessage> CreateFastTimeoutPipeline(
+        ILogger<DiscordWebhookClient> logger
     )
     {
-        return await policy.ExecuteAsync(action: action, cancellationToken: cancellationToken);
-    }
-
-    private static IAsyncPolicy<HttpResponseMessage> CreateFastTimeoutPolicy(ILogger<DiscordWebhookClient> logger)
-    {
-        return DiscordSetup.CreateWebhookPolicy(
-            timeProvider: MockDateTimeSources.Past,
-            attemptTimeout: TimeSpan.FromMilliseconds(1),
+        return CreatePipeline(
+            attemptTimeout: ShortestAttemptTimeout,
             backoff: static _ => TimeSpan.Zero,
             logger: logger
         );
+    }
+
+    private static ResiliencePipeline<HttpResponseMessage> CreatePipeline(
+        in TimeSpan attemptTimeout,
+        Func<int, TimeSpan> backoff,
+        ILogger<DiscordWebhookClient> logger
+    )
+    {
+        return new ResiliencePipelineBuilder<HttpResponseMessage>()
+            .AddWebhookResilience(
+                timeProvider: MockDateTimeSources.Past,
+                attemptTimeout: attemptTimeout,
+                backoff: backoff,
+                logger: logger
+            )
+            .Build();
     }
 
     private static void AssertSingleRetryWarning(CapturingLogger<DiscordWebhookClient> logger, string expectedMessage)
@@ -482,5 +607,28 @@ public sealed class DiscordSetupTests : TestBase
     private static HttpMessageHandler CreateNoContentHandler()
     {
         return new TestHttpMessageHandler(static () => new HttpResponseMessage(HttpStatusCode.NoContent));
+    }
+
+    private sealed class TrackingContent : HttpContent
+    {
+        public bool IsDisposed { get; private set; }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            return Task.CompletedTask;
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+
+            return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            this.IsDisposed = true;
+            base.Dispose(disposing);
+        }
     }
 }

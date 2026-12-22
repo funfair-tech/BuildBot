@@ -14,6 +14,7 @@ using BuildBot.CloudFormation.Services;
 using BuildBot.Discord;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http.Resilience;
 using Polly;
 
 namespace BuildBot.CloudFormation;
@@ -25,12 +26,6 @@ public static class CloudformationSetup
     private const string REGION_KEY = "CloudFormation:Aws:Region";
     private const string ACCESS_KEY_ID_KEY = "CloudFormation:Aws:AccessKeyId";
     private const string SECRET_KEY_KEY = "CloudFormation:Aws:SecretKey";
-
-    // Stateless, so one instance is shared by every handler the HttpClientFactory creates.
-    private static readonly IAsyncPolicy<HttpResponseMessage> TransientRetryPolicy = Policy<HttpResponseMessage>
-        .Handle<HttpRequestException>()
-        .OrResult(IsTransientHttpError)
-        .WaitAndRetryAsync(retryCount: MAX_RETRIES, sleepDurationProvider: HandleRetry, onRetryAsync: OnRetryAsync);
 
     public static IServiceCollection AddCloudFormation(this IServiceCollection services, IConfiguration configuration)
     {
@@ -71,8 +66,34 @@ public static class CloudformationSetup
     {
         return services
             .AddHttpClient(nameof(CloudFormationSubscriptionConfirmationNotificationHandler))
-            .AddHttpMessageHandler(static () => new PolicyHandler(TransientRetryPolicy))
+            .AddResilienceHandler(pipelineName: "subscription-confirmation", configure: static builder =>
+                builder.AddRetry(CreateRetryOptions())
+            )
             .Services;
+    }
+
+    public static HttpRetryStrategyOptions CreateRetryOptions()
+    {
+        // Polly numbers the first retry as attempt 0; the delay schedule counts it as attempt 1.
+        return new()
+        {
+            MaxRetryAttempts = MAX_RETRIES,
+            ShouldHandle = static args => ValueTask.FromResult(ShouldHandle(args.Outcome)),
+            DelayGenerator = static args =>
+                ValueTask.FromResult<TimeSpan?>(
+                    CalculateRetryDelay(attempt: args.AttemptNumber + 1, response: args.Outcome.Result)
+                ),
+        };
+    }
+
+    private static bool ShouldHandle(in Outcome<HttpResponseMessage> outcome)
+    {
+        if (outcome.Exception is not null)
+        {
+            return outcome.Exception is HttpRequestException;
+        }
+
+        return outcome.Result is not null && IsTransientHttpError(outcome.Result);
     }
 
     // Network failures, 5xx and 408: the same set Microsoft.Extensions.Http.Polly's HandleTransientHttpError covered.
@@ -81,21 +102,11 @@ public static class CloudformationSetup
         return (int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout;
     }
 
-    public static Task OnRetryAsync(
-        DelegateResult<HttpResponseMessage> delegateResult,
-        TimeSpan timeSpan,
-        int i,
-        Context context
-    )
-    {
-        return Task.CompletedTask;
-    }
-
-    public static TimeSpan HandleRetry(int retryCount, DelegateResult<HttpResponseMessage> response, Context context)
+    public static TimeSpan CalculateRetryDelay(int attempt, HttpResponseMessage? response)
     {
         if (
-            response.Result is not null
-            && response.Result.Headers.TryGetValues(name: "Retry-After", out IEnumerable<string>? result)
+            response is not null
+            && response.Headers.TryGetValues(name: "Retry-After", out IEnumerable<string>? result)
             && int.TryParse(
                 result.First(),
                 style: NumberStyles.Integer,
@@ -107,7 +118,7 @@ public static class CloudformationSetup
             return TimeSpan.FromSeconds(seconds);
         }
 
-        return CalculateRetryDelay(retryCount);
+        return CalculateRetryDelay(attempt);
     }
 
     public static TimeSpan CalculateRetryDelay(int attempts)

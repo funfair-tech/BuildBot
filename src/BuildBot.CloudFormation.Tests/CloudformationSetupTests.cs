@@ -2,33 +2,19 @@ using System;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
+using BuildBot.CloudFormation.Configuration;
+using BuildBot.CloudFormation.Publishers;
 using FunFair.Test.Common;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http.Resilience;
 using Polly;
+using Polly.Retry;
 using Xunit;
 
 namespace BuildBot.CloudFormation.Tests;
 
 public sealed class CloudformationSetupTests : TestBase
 {
-    [Fact]
-    public async Task OnRetryAsync_ReturnsCompletedTask()
-    {
-        using HttpResponseMessage response = new(HttpStatusCode.InternalServerError);
-        DelegateResult<HttpResponseMessage> delegateResult = new(response);
-        Context context = [];
-
-        Task result = CloudformationSetup.OnRetryAsync(
-            delegateResult: delegateResult,
-            timeSpan: TimeSpan.Zero,
-            i: 1,
-            context: context
-        );
-
-        await result;
-
-        Assert.True(result.IsCompletedSuccessfully, userMessage: "Expected task to complete successfully");
-    }
-
     [Theory]
     [InlineData(HttpStatusCode.InternalServerError, true)]
     [InlineData(HttpStatusCode.ServiceUnavailable, true)]
@@ -70,38 +56,165 @@ public sealed class CloudformationSetupTests : TestBase
     }
 
     [Fact]
-    public void HandleRetry_WithRetryAfterHeader_ReturnsRetryAfterDuration()
+    public void CreateRetryOptions_RetriesThreeTimes()
     {
-        using HttpResponseMessage response = new(HttpStatusCode.TooManyRequests);
-        response.Headers.Add("Retry-After", "30");
-        DelegateResult<HttpResponseMessage> delegateResult = new(response);
-        Context context = [];
+        HttpRetryStrategyOptions options = CloudformationSetup.CreateRetryOptions();
 
-        TimeSpan result = CloudformationSetup.HandleRetry(retryCount: 1, response: delegateResult, context: context);
+        Assert.Equal(expected: 3, actual: options.MaxRetryAttempts);
+    }
 
-        Assert.Equal(expected: TimeSpan.FromSeconds(30), actual: result);
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError, true)]
+    [InlineData(HttpStatusCode.RequestTimeout, true)]
+    [InlineData(HttpStatusCode.TooManyRequests, false)]
+    [InlineData(HttpStatusCode.OK, false)]
+    public static async Task ShouldHandle_ForResponse_ReturnsExpectedDecisionAsync(
+        HttpStatusCode statusCode,
+        bool expected
+    )
+    {
+        using HttpResponseMessage response = new(statusCode);
+
+        bool actual = await ShouldHandleAsync(Outcome.FromResult(response));
+
+        Assert.Equal(expected: expected, actual: actual);
     }
 
     [Fact]
-    public void HandleRetry_WithoutRetryAfterHeader_UsesCalculatedDelay()
+    public async Task ShouldHandle_ForHttpRequestException_Retries()
+    {
+        bool actual = await ShouldHandleAsync(
+            Outcome.FromException<HttpResponseMessage>(new HttpRequestException("network failure"))
+        );
+
+        Assert.True(condition: actual, userMessage: "A network failure should be retried");
+    }
+
+    [Fact]
+    public async Task ShouldHandle_ForOtherException_DoesNotRetry()
+    {
+        bool actual = await ShouldHandleAsync(
+            Outcome.FromException<HttpResponseMessage>(new InvalidOperationException("error"))
+        );
+
+        Assert.False(condition: actual, userMessage: "Only network failures should be retried");
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 4)]
+    [InlineData(2, 8)]
+    public static async Task DelayGenerator_WithoutRetryAfter_UsesScheduleFromFirstRetryAsync(
+        int pollyAttemptNumber,
+        int expectedSeconds
+    )
     {
         using HttpResponseMessage response = new(HttpStatusCode.InternalServerError);
-        DelegateResult<HttpResponseMessage> delegateResult = new(response);
-        Context context = [];
 
-        TimeSpan result = CloudformationSetup.HandleRetry(retryCount: 1, response: delegateResult, context: context);
+        TimeSpan? actual = await GenerateDelayAsync(
+            outcome: Outcome.FromResult(response),
+            attemptNumber: pollyAttemptNumber
+        );
 
-        Assert.Equal(expected: TimeSpan.Zero, actual: result);
+        Assert.Equal(expected: TimeSpan.FromSeconds(expectedSeconds), actual: actual);
     }
 
     [Fact]
-    public void HandleRetry_WithException_UsesCalculatedDelay()
+    public async Task DelayGenerator_WithRetryAfterHeader_ReturnsRetryAfterDuration()
     {
-        DelegateResult<HttpResponseMessage> delegateResult = new(new InvalidOperationException("error"));
-        Context context = [];
+        using HttpResponseMessage response = new(HttpStatusCode.ServiceUnavailable);
+        response.Headers.Add("Retry-After", "30");
 
-        TimeSpan result = CloudformationSetup.HandleRetry(retryCount: 2, response: delegateResult, context: context);
+        TimeSpan? actual = await GenerateDelayAsync(outcome: Outcome.FromResult(response), attemptNumber: 0);
 
-        Assert.Equal(expected: TimeSpan.FromSeconds(4), actual: result);
+        Assert.Equal(expected: TimeSpan.FromSeconds(30), actual: actual);
+    }
+
+    [Fact]
+    public async Task DelayGenerator_WithException_UsesCalculatedDelay()
+    {
+        TimeSpan? actual = await GenerateDelayAsync(
+            outcome: Outcome.FromException<HttpResponseMessage>(new HttpRequestException("network failure")),
+            attemptNumber: 1
+        );
+
+        Assert.Equal(expected: TimeSpan.FromSeconds(4), actual: actual);
+    }
+
+    [Fact]
+    public async Task SubscriptionConfirmationHttpClient_RetriesTransientFailure()
+    {
+        using SequenceHttpMessageHandler handler = new(HttpStatusCode.ServiceUnavailable, HttpStatusCode.OK);
+
+        ServiceCollection services = new();
+        services
+            .AddLogging()
+            .AddCloudFormation(
+                new SnsNotificationOptions(
+                    TopicArn: "arn:aws:sns:eu-west-1:123456789012:topic",
+                    Region: "eu-west-1",
+                    AccessKey: "access",
+                    SecretKey: "secret"
+                )
+            )
+            .AddHttpClient(nameof(CloudFormationSubscriptionConfirmationNotificationHandler))
+            .ConfigurePrimaryHttpMessageHandler(() => handler);
+
+        await using ServiceProvider serviceProvider = services.BuildServiceProvider();
+        using HttpClient client = serviceProvider
+            .GetRequiredService<IHttpClientFactory>()
+            .CreateClient(nameof(CloudFormationSubscriptionConfirmationNotificationHandler));
+
+        using HttpResponseMessage response = await client.GetAsync(
+            requestUri: new Uri("https://example.com/confirm"),
+            cancellationToken: this.CancellationToken()
+        );
+
+        Assert.Equal(expected: HttpStatusCode.OK, actual: response.StatusCode);
+        Assert.Equal(expected: 2, actual: handler.RequestCount);
+    }
+
+    private static async ValueTask<bool> ShouldHandleAsync(Outcome<HttpResponseMessage> outcome)
+    {
+        HttpRetryStrategyOptions options = CloudformationSetup.CreateRetryOptions();
+        ResilienceContext context = ResilienceContextPool.Shared.Get(TestContext.Current.CancellationToken);
+
+        try
+        {
+            return await options.ShouldHandle(
+                new RetryPredicateArguments<HttpResponseMessage>(context: context, outcome: outcome, attemptNumber: 0)
+            );
+        }
+        finally
+        {
+            ResilienceContextPool.Shared.Return(context);
+        }
+    }
+
+    private static async ValueTask<TimeSpan?> GenerateDelayAsync(
+        Outcome<HttpResponseMessage> outcome,
+        int attemptNumber
+    )
+    {
+        HttpRetryStrategyOptions options = CloudformationSetup.CreateRetryOptions();
+        Func<RetryDelayGeneratorArguments<HttpResponseMessage>, ValueTask<TimeSpan?>> delayGenerator = Assert.IsType<
+            Func<RetryDelayGeneratorArguments<HttpResponseMessage>, ValueTask<TimeSpan?>>
+        >(options.DelayGenerator);
+        ResilienceContext context = ResilienceContextPool.Shared.Get(TestContext.Current.CancellationToken);
+
+        try
+        {
+            return await delayGenerator(
+                new RetryDelayGeneratorArguments<HttpResponseMessage>(
+                    context: context,
+                    outcome: outcome,
+                    attemptNumber: attemptNumber
+                )
+            );
+        }
+        finally
+        {
+            ResilienceContextPool.Shared.Return(context);
+        }
     }
 }

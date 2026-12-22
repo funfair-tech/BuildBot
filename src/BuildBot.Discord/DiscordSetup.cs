@@ -9,6 +9,7 @@ using BuildBot.ServiceModel.ComponentStatus;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 using Polly;
 using Polly.Timeout;
@@ -117,47 +118,61 @@ public static class DiscordSetup
         return retryAfter.Delta ?? retryAfter.Date.GetValueOrDefault(now) - now;
     }
 
-    public static IAsyncPolicy<HttpResponseMessage> CreateWebhookPolicy(
+    public static ResiliencePipelineBuilder<HttpResponseMessage> AddWebhookResilience(
+        this ResiliencePipelineBuilder<HttpResponseMessage> builder,
         TimeProvider timeProvider,
         in TimeSpan attemptTimeout,
         Func<int, TimeSpan> backoff,
         ILogger<DiscordWebhookClient> logger
     )
     {
-        IAsyncPolicy<HttpResponseMessage> retry = Policy<HttpResponseMessage>
-            .Handle<HttpRequestException>()
-            .Or<TimeoutRejectedException>()
-            .OrResult(response => ShouldRetry(response: response, now: timeProvider.GetUtcNow()))
-            .WaitAndRetryAsync(
-                retryCount: MAX_RETRIES,
-                sleepDurationProvider: (attempt, outcome, _) =>
+        // Polly numbers the first retry as attempt 0; the delays and logs count it as attempt 1.
+        HttpRetryStrategyOptions retry = new()
+        {
+            MaxRetryAttempts = MAX_RETRIES,
+            ShouldHandle = args =>
+                ValueTask.FromResult(ShouldHandle(outcome: args.Outcome, now: timeProvider.GetUtcNow())),
+            DelayGenerator = args =>
+                ValueTask.FromResult<TimeSpan?>(
                     CalculateRetryDelay(
-                        attempt: attempt,
-                        response: outcome.Result,
+                        attempt: args.AttemptNumber + 1,
+                        response: args.Outcome.Result,
                         now: timeProvider.GetUtcNow(),
                         backoff: backoff
-                    ),
-                onRetryAsync: (outcome, delay, attempt, _) =>
-                    LogRetryAsync(outcome: outcome, attempt: attempt, delay: delay, logger: logger)
-            );
+                    )
+                ),
+            OnRetry = args =>
+                LogRetryAsync(
+                    outcome: args.Outcome,
+                    attempt: args.AttemptNumber + 1,
+                    delay: args.RetryDelay,
+                    logger: logger
+                ),
+        };
 
-        // Each attempt gets its own allowance inside the retry, so one stalled attempt is retried rather than
-        // consuming the whole HttpClient.Timeout; the caller's own cancellation still surfaces as cancellation.
-        IAsyncPolicy<HttpResponseMessage> attemptTimeoutPolicy = Policy.TimeoutAsync<HttpResponseMessage>(
-            attemptTimeout
-        );
-
-        return Policy.WrapAsync(retry, attemptTimeoutPolicy);
+        // The timeout sits inside the retry, so one stalled attempt is retried rather than consuming the whole
+        // HttpClient.Timeout; the caller's own cancellation still surfaces as cancellation.
+        return builder.AddRetry(retry).AddTimeout(attemptTimeout);
     }
 
-    private static Task LogRetryAsync(
-        DelegateResult<HttpResponseMessage> outcome,
+    private static bool ShouldHandle(in Outcome<HttpResponseMessage> outcome, in DateTimeOffset now)
+    {
+        if (outcome.Exception is not null)
+        {
+            return outcome.Exception is HttpRequestException or TimeoutRejectedException;
+        }
+
+        return outcome.Result is not null && ShouldRetry(response: outcome.Result, now: now);
+    }
+
+    private static ValueTask LogRetryAsync(
+        in Outcome<HttpResponseMessage> outcome,
         int attempt,
         in TimeSpan delay,
         ILogger<DiscordWebhookClient> logger
     )
     {
-        if (outcome.Result is null)
+        if (outcome.Exception is not null)
         {
             logger.LogRetryingAfterException(
                 attempt: attempt,
@@ -165,12 +180,15 @@ public static class DiscordSetup
                 delay: delay
             );
 
-            return Task.CompletedTask;
+            return ValueTask.CompletedTask;
         }
 
-        logger.LogRetryingAfterStatusCode(attempt: attempt, statusCode: outcome.Result.StatusCode, delay: delay);
+        if (outcome.Result is not null)
+        {
+            logger.LogRetryingAfterStatusCode(attempt: attempt, statusCode: outcome.Result.StatusCode, delay: delay);
+        }
 
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
     private static IServiceCollection AddDiscordWebhookHttpClient(this IServiceCollection services)
@@ -180,14 +198,18 @@ public static class DiscordSetup
             .AddHttpClient(DiscordWebhookClient.HttpClientName)
             .RemoveAllLoggers()
             .ConfigureHttpClient(static client => client.Timeout = WebhookTimeout)
-            .AddHttpMessageHandler(static serviceProvider => new PolicyHandler(
-                CreateWebhookPolicy(
-                    timeProvider: serviceProvider.GetRequiredService<TimeProvider>(),
+            .AddResilienceHandler(pipelineName: "discord-webhook", configure: static (builder, context) =>
+            {
+                // Polly's telemetry logs each failure's exception message, which can carry the webhook URL and
+                // its token; the bot's own retry warnings log only the exception type.
+                builder.TelemetryListener = null;
+                builder.AddWebhookResilience(
+                    timeProvider: context.ServiceProvider.GetRequiredService<TimeProvider>(),
                     attemptTimeout: AttemptAllowance,
                     backoff: ExponentialBackoff,
-                    logger: serviceProvider.GetRequiredService<ILogger<DiscordWebhookClient>>()
-                )
-            ))
+                    logger: context.ServiceProvider.GetRequiredService<ILogger<DiscordWebhookClient>>()
+                );
+            })
             .Services;
     }
 }
