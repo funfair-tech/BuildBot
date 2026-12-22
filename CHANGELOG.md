@@ -13,6 +13,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - /github/* webhooks are verified by X-Hub-Signature-256 HMAC before parsing; failures get 401 (#422)
 - Served via API Gateway HTTP API and VPC Link, exposing only the six app routes (#421)
 - Rejected webhook logs include the caller IP from X-Client-Ip (#421)
+- Discord webhook client no longer logs webhook tokens through resilience telemetry
 ### Added
 - BuildBot.GitHub - Increased code coverage to 100%
 - [BuildBot.CloudFormation] Increase code coverage to 100%
@@ -104,7 +105,8 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Replaced deprecated Microsoft.Extensions.Http.Polly with Polly 8.9.1 and a shared PolicyHandler
 - Dependencies - Updated FunFair.CodeAnalysis to 7.2.33.2891
 - Dependencies - Updated xunit.v3.aot.mtp-v2 to 4.0.4 and xunit.analyzers to 2.4.0
-- Replaced PolicyHandler and Polly v7 API with Microsoft.Extensions.Http.Resilience
+- Replaced home-grown Discord PolicyHandler and Polly v7 with Microsoft.Extensions.Http.Resilience
+- Dependencies - Updated Microsoft.Extensions.Http to 11.0.1 and Resilience to 11.1.0
 ### Deprecated
 ### Removed
 - TaskExecutionRole CloudFormation parameter (#419)
