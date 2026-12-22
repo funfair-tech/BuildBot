@@ -10,6 +10,7 @@ using BuildBot.CloudFormation.Publishers;
 using FunFair.Test.Common;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using NSubstitute.Core;
 using Xunit;
 
 namespace BuildBot.CloudFormation.Tests.Publishers;
@@ -128,6 +129,11 @@ public sealed class CloudFormationSubscriptionConfirmationNotificationHandlerTes
 
         await handler.Handle(notification: notification, cancellationToken: this.CancellationToken());
 
-        logger.Received(1).IsEnabled(LogLevel.Error);
+        ICall logCall = Assert.Single(collection: logger.ReceivedCalls(), predicate: static call =>
+            StringComparer.Ordinal.Equals(x: call.GetMethodInfo().Name, y: nameof(ILogger.Log))
+        );
+        object?[] arguments = logCall.GetArguments();
+        Assert.Equal(expected: LogLevel.Error, actual: arguments[0]);
+        Assert.IsType<HttpRequestException>(arguments[3]);
     }
 }
