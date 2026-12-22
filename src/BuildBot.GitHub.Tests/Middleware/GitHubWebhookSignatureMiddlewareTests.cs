@@ -33,10 +33,25 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
 
     private readonly List<byte[]> _bodiesSeenByNext = [];
 
+    private readonly List<LoggedEntry> _loggedEntries = [];
+
     public GitHubWebhookSignatureMiddlewareTests()
     {
         this._logger = GetSubstitute<ILogger<GitHubWebhookSignatureMiddleware>>();
         this._logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+
+        // The logging source generator reuses its state object and clears it once Log returns, so the values are
+        // copied while the call is in progress.
+        this._logger.When(static logger =>
+                logger.Log(
+                    logLevel: Arg.Any<LogLevel>(),
+                    eventId: Arg.Any<EventId>(),
+                    state: Arg.Any<Arg.AnyType>(),
+                    exception: Arg.Any<Exception?>(),
+                    formatter: Arg.Any<Func<Arg.AnyType, Exception?, string>>()
+                )
+            )
+            .Do(call => this._loggedEntries.Add(LoggedEntry.From(call)));
     }
 
     [Fact]
@@ -389,15 +404,9 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
 
     private void AssertRejectionLogged(in ExpectedRejection expected)
     {
-        this._logger.Received(1).IsEnabled(LogLevel.Warning);
-
-        ICall logCall = Assert.Single(this._logger.ReceivedCalls(), predicate: static call =>
-            StringComparer.Ordinal.Equals(x: call.GetMethodInfo().Name, y: nameof(ILogger.Log))
-        );
-        IReadOnlyList<KeyValuePair<string, object?>> state = Assert.IsAssignableFrom<
-            IReadOnlyList<KeyValuePair<string, object?>>
-        >(logCall.GetArguments()[2]);
-        Dictionary<string, object?> values = state.ToDictionary(StringComparer.Ordinal);
+        LoggedEntry logged = Assert.Single(this._loggedEntries);
+        Assert.Equal(expected: LogLevel.Warning, actual: logged.Level);
+        Dictionary<string, object?> values = Assert.IsType<Dictionary<string, object?>>(logged.Values);
 
         Assert.Equal(expected: expected.Path, actual: values["Path"]);
         Assert.Equal(expected: expected.Reason, actual: values["Reason"]);
@@ -421,4 +430,18 @@ public sealed class GitHubWebhookSignatureMiddlewareTests : TestBase
         string ForwardedFor,
         string ClientIp
     );
+
+    [DebuggerDisplay("{Level}")]
+    private readonly record struct LoggedEntry(LogLevel Level, Dictionary<string, object?>? Values)
+    {
+        public static LoggedEntry From(CallInfo call)
+        {
+            Dictionary<string, object?>? values = call.ArgAt<object?>(2)
+                is IReadOnlyList<KeyValuePair<string, object?>> state
+                ? state.ToDictionary(StringComparer.Ordinal)
+                : null;
+
+            return new(Level: call.ArgAt<LogLevel>(0), Values: values);
+        }
+    }
 }
