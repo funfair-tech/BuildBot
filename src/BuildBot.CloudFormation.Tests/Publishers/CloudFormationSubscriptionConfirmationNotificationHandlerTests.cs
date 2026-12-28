@@ -50,7 +50,7 @@ public sealed class CloudFormationSubscriptionConfirmationNotificationHandlerTes
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         category: "SmartAnalyzers.CSharpExtensions.Annotations",
         checkId: "CSE007:DisposeObjectsBeforeLosingScope",
-        Justification = "DidNotReceive returns a NSubstitute proxy — no real HttpClient is created"
+        Justification = "DidNotReceive returns a NSubstitute proxy, so no real HttpClient is created"
     )]
     public async Task Handle_WithInvalidArn_DoesNotMakeHttpCall()
     {
